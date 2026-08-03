@@ -1,0 +1,9 @@
+# Code style rules for the "syntax/format check" stage.
+# These mirror the nRF Connect SDK / Zephyr coding style (tabs, etc).
+# `clang-format` uses this to check (or fix) formatting.
+BasedOnStyle: LLVM
+UseTab: Always
+IndentWidth: 8
+TabWidth: 8
+ColumnLimit: 100
+BreakBeforeBraces: Linux

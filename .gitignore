@@ -1,0 +1,10 @@
+# Build output - CI regenerates it
+build/
+twister-out/
+
+# west workspace files (created by west init/update, not committed)
+.west/
+
+# Editor noise
+*.swp
+.vscode/

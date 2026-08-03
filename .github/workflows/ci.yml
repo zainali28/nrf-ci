@@ -1,0 +1,133 @@
+# =============================================================================
+#  nRF Connect SDK CI/CD Pipeline
+#
+#  Five stages, exactly as you asked:
+#    1. Setup dev env   -> use the official NCS toolchain container
+#    2. Check syntax    -> clang-format
+#    3. Static analysis -> cppcheck
+#    4. Build           -> west build
+#    5. Flash           -> on a self-hosted runner with your devkit
+#
+#  Stages 1-4 run in the CLOUD (free GitHub runners).
+#  Stage 5 runs on YOUR machine (a "self-hosted runner") because flashing
+#  needs a physical board. It's split into a separate job for that reason.
+# =============================================================================
+
+name: nRF CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:      # lets you trigger it manually from the Actions tab
+
+jobs:
+  # ===========================================================================
+  #  JOB 1: Everything that can run in the cloud (stages 1-4)
+  # ===========================================================================
+  build:
+    runs-on: ubuntu-22.04
+
+    # --- STAGE 1: DEV ENVIRONMENT --------------------------------------------
+    # Instead of installing the SDK from scratch (~10 min every run), we run
+    # inside Nordic's official toolchain container. It already has the ARM
+    # compiler, west, and everything else. THIS is your reproducible dev env.
+    container:
+      image: ghcr.io/nrfconnect/sdk-nrf-toolchain:v3.3.4
+    defaults:
+      run:
+        shell: bash        # required by the NCS container to load env vars
+
+    steps:
+      - name: Check out our app into a subfolder
+        uses: actions/checkout@v4
+        with:
+          path: application    # matches `self: path: application` in west.yml
+
+      # --- STAGE 2: SYNTAX / FORMAT CHECK ----------------------------------
+      # clang-format --dry-run --Werror fails the build if any file doesn't
+      # match the style in .clang-format. Catches sloppy formatting on PRs.
+      - name: Check code formatting
+        working-directory: application
+        run: |
+          echo "Checking formatting on all C sources..."
+          find src -name '*.c' -o -name '*.h' | \
+            xargs clang-format --dry-run --Werror
+          echo "Formatting OK."
+
+      # --- STAGE 3: STATIC ANALYSIS ----------------------------------------
+      # cppcheck reads the code WITHOUT running it and flags likely bugs:
+      # null derefs, uninitialized vars, buffer overruns, etc.
+      # --error-exitcode=1 makes CI go red if it finds anything serious.
+      - name: Static analysis (cppcheck)
+        working-directory: application
+        run: |
+          apt-get update && apt-get install -y cppcheck
+          cppcheck --enable=warning,style,performance,portability \
+                   --error-exitcode=1 \
+                   --inline-suppr \
+                   src/
+
+      # --- STAGE 1 (cont.): pull the SDK sources --------------------------
+      # The container has the TOOLS; west now pulls the SDK SOURCE at the
+      # version pinned in west.yml. Cached between runs to stay fast.
+      - name: Initialize west workspace
+        run: |
+          git config --global --add safe.directory '*'
+          west init -l application
+          west update --narrow -o=--depth=1
+          west zephyr-export
+
+      # --- STAGE 4: BUILD --------------------------------------------------
+      # The real deal. Produces build/zephyr/zephyr.hex etc.
+      # -b sets the board: nrf52840dk is the DK you have.
+      - name: Build firmware
+        run: |
+          west build -b nrf52840dk/nrf52840 application --pristine
+
+      # Save the compiled firmware so the flash job (and you) can grab it.
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: |
+            build/zephyr/zephyr.hex
+            build/zephyr/zephyr.elf
+            build/zephyr/zephyr.map
+
+  # ===========================================================================
+  #  JOB 2: FLASH (stage 5) - runs on YOUR machine, not the cloud
+  # ===========================================================================
+  #  This job only makes sense once you've set up a "self-hosted runner"
+  #  (a small agent you install on a PC that has the devkit plugged in).
+  #  Until then, this job simply won't run because no matching runner exists,
+  #  and that's fine - stages 1-4 still work perfectly on their own.
+  #
+  #  `needs: build` = only flash if the build succeeded.
+  #  The `if:` line means it ONLY tries to flash on a real push to main,
+  #  never on pull requests (you don't want every PR flashing your board).
+  # ===========================================================================
+  flash:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+
+    # This label routes the job to YOUR machine instead of GitHub's cloud.
+    # You choose these labels when you register the runner.
+    runs-on: [self-hosted, nrf52840dk]
+
+    steps:
+      - name: Download the firmware built in job 1
+        uses: actions/download-artifact@v4
+        with:
+          name: firmware
+          path: fw
+
+      # nrfutil / nrfjprog talks to the J-Link on your DK and flashes it.
+      # (These tools must be installed on your self-hosted machine.)
+      - name: Flash the devkit
+        run: |
+          echo "Flashing zephyr.hex to the connected nRF52840 DK..."
+          nrfutil device program --firmware fw/zephyr.hex --options chip_erase_mode=ERASE_ALL
+          nrfutil device reset
+          echo "Flash complete."

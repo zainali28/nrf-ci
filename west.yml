@@ -1,0 +1,21 @@
+# This is a "west manifest". It tells west (and therefore CI) exactly
+# which version of the nRF Connect SDK to download and build against.
+# Pinning the version = reproducible builds. Everyone and every CI run
+# uses the same SDK.
+#
+# To bump the SDK later, just change the `revision` below.
+
+manifest:
+  remotes:
+    - name: nrfconnect
+      url-base: https://github.com/nrfconnect
+
+  projects:
+    - name: sdk-nrf
+      remote: nrfconnect
+      repo-path: sdk-nrf
+      revision: v3.3.4        # <- the SDK version this project builds with
+      import: true            # also pull in Zephyr + all the modules NCS needs
+
+  self:
+    path: application          # our app lives in a subfolder called "application"
